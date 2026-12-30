@@ -1,6 +1,7 @@
 package com.example.portalscanner
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -34,22 +35,52 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun serverName(portal: String): String {
+        return try {
+            val uri = Uri.parse(portal.trim())
+            val host = uri.host ?: portal.trim()
+            val port = uri.port
+            if (port != -1) "$host:$port" else host
+        } catch (e: Exception) {
+            portal.trim()
+        }
+    }
+
     private fun exportResults() {
-        if (ScanBus.results.isEmpty()) {
-            Toast.makeText(this, "No results to export", Toast.LENGTH_SHORT).show()
+        if (ScanBus.startMac.isEmpty() && ScanBus.results.isEmpty()) {
+            Toast.makeText(this, "Nothing to export yet", Toast.LENGTH_SHORT).show()
             return
         }
+
+        val portalRaw = ScanBus.currentPortal.trim()
+        val srv = serverName(portalRaw)
+
         val sb = StringBuilder()
-        val portalLine = ScanBus.currentPortal.trim().trimEnd('/')
-        sb.appendLine(portalLine)
-        ScanBus.results.forEach { r ->
-            val expiry = r.expires.ifEmpty { "n/a" }
-            sb.appendLine("${r.mac} | $expiry")
+        sb.appendLine("Server: $srv")
+        sb.appendLine("Portal URL: $portalRaw")
+        sb.appendLine("Start MAC: ${ScanBus.startMac}")
+        sb.appendLine("End MAC: ${ScanBus.endMac}")
+        sb.appendLine("Last Scanned MAC: ${ScanBus.lastScannedMac.ifEmpty { "n/a" }}")
+        sb.appendLine()
+
+        if (ScanBus.results.isEmpty()) {
+            sb.appendLine("No active MACs found")
+        } else {
+            ScanBus.results.forEach { r ->
+                val expiry = r.expires.ifEmpty { "n/a" }
+                sb.appendLine("${r.mac} | $expiry")
+            }
         }
+
         val file = File(getExternalFilesDir(null), "PortalScanner_results.txt")
         file.writeText(sb.toString())
         Toast.makeText(this, "Saved: ${file.absolutePath}", Toast.LENGTH_LONG).show()
     }
+}
+
+private fun macFromHex(prefix: String, n: Int): String {
+    val s = n.toString(16).padStart(6, '0').uppercase()
+    return "$prefix:${s.substring(0, 2)}:${s.substring(2, 4)}:${s.substring(4, 6)}"
 }
 
 @Composable
@@ -104,6 +135,9 @@ fun ScannerScreen(onExport: () -> Unit) {
                 val end = endHex.toIntOrNull(16) ?: 255
                 val conc = if (fastScan) 12 else (concurrency.toIntOrNull()?.coerceIn(1, 30) ?: 4)
                 val delay = if (fastScan) 50L else (delayMs.toLongOrNull() ?: 400L)
+                val startMac = macFromHex(prefix, start)
+                val endMac = macFromHex(prefix, end)
+
                 val i = Intent(ctx, ScanService::class.java).apply {
                     putExtra("portal", portal)
                     putExtra("prefix", prefix)
@@ -111,18 +145,37 @@ fun ScannerScreen(onExport: () -> Unit) {
                     putExtra("endHex", end)
                     putExtra("concurrency", conc)
                     putExtra("delayMs", delay)
+                    putExtra("startMac", startMac)
+                    putExtra("endMac", endMac)
                 }
                 if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
             }, enabled = !ScanBus.scanning) { Text("Start") }
 
-            Button(onClick = { ScanBus.cancelled.set(true) }, enabled = ScanBus.scanning,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))) { Text("Stop") }
+            Button(onClick = {
+                ScanBus.paused = !ScanBus.paused
+                ScanBus.emit()
+            }, enabled = ScanBus.scanning) {
+                Text(if (ScanBus.paused) "Resume" else "Pause")
+            }
 
-            OutlinedButton(onClick = onExport) { Text("Export TXT") }
+            Button(
+                onClick = { ScanBus.cancelled.set(true) },
+                enabled = ScanBus.scanning,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))
+            ) { Text("Stop") }
+
+            OutlinedButton(onClick = onExport) { Text("Export") }
         }
 
         LinearProgressIndicator(progress = { ScanBus.percent / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         Text("${ScanBus.progressText}", fontSize = 12.sp, color = Color.Gray)
+
+        if (ScanBus.startMac.isNotEmpty() || ScanBus.endMac.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text("Start MAC: ${ScanBus.startMac}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            Text("End MAC: ${ScanBus.endMac}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            Text("Last Scanned MAC: ${ScanBus.lastScannedMac.ifEmpty { "n/a" }}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+        }
 
         Spacer(Modifier.height(8.dp))
 
