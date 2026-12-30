@@ -21,8 +21,9 @@ data class ScanResult(
 
 class StalkerScanner {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .build()
 
     private val magUa = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
@@ -49,41 +50,43 @@ class StalkerScanner {
                 .header("Referer", "$base/")
                 .build()
 
-            val resp1 = client.newCall(req1).execute()
-            val body1 = resp1.body?.string() ?: ""
-            val token = try {
-                JSONObject(body1).optJSONObject("js")?.optString("token") ?: ""
-            } catch (e: Exception) { "" }
+            client.newCall(req1).execute().use { resp1 ->
+                val body1 = resp1.body?.string() ?: ""
+                val token = try {
+                    JSONObject(body1).optJSONObject("js")?.optString("token") ?: ""
+                } catch (e: Exception) { "" }
 
-            if (token.isEmpty()) {
-                return@withContext ScanResult(mac, false, "", "handshake failed")
-            }
-
-            val infoUrl = "$base/portal.php?type=account_info&action=get_main_info&JsHttpRequest=1-xml"
-            val req2 = Request.Builder()
-                .url(infoUrl)
-                .header("User-Agent", magUa)
-                .header("Cookie", "mac=$mac; stb_lang=en; timezone=Europe/London")
-                .header("Authorization", "Bearer $token")
-                .build()
-
-            val resp2 = client.newCall(req2).execute()
-            val body2 = resp2.body?.string() ?: ""
-            val js = try {
-                val parsed = JSONObject(body2).opt("js")
-                when (parsed) {
-                    is JSONObject -> parsed
-                    is org.json.JSONArray -> if (parsed.length() > 0) parsed.getJSONObject(0) else JSONObject()
-                    else -> JSONObject()
+                if (token.isEmpty()) {
+                    return@withContext ScanResult(mac, false, "", "handshake failed")
                 }
-            } catch (e: Exception) { JSONObject() }
 
-            val endDate = js.optString("end_date", "")
-            val valid = endDate.isNotEmpty() || js.has("mac") || js.has("id") || js.has("phone")
+                val infoUrl = "$base/portal.php?type=account_info&action=get_main_info&JsHttpRequest=1-xml"
+                val req2 = Request.Builder()
+                    .url(infoUrl)
+                    .header("User-Agent", magUa)
+                    .header("Cookie", "mac=$mac; stb_lang=en; timezone=Europe/London")
+                    .header("Authorization", "Bearer $token")
+                    .build()
 
-            ScanResult(mac, valid, endDate, if (valid) "active" else "inactive")
+                client.newCall(req2).execute().use { resp2 ->
+                    val body2 = resp2.body?.string() ?: ""
+                    val js = try {
+                        val parsed = JSONObject(body2).opt("js")
+                        when (parsed) {
+                            is JSONObject -> parsed
+                            is org.json.JSONArray -> if (parsed.length() > 0) parsed.getJSONObject(0) else JSONObject()
+                            else -> JSONObject()
+                        }
+                    } catch (e: Exception) { JSONObject() }
+
+                    val endDate = js.optString("end_date", "")
+                    val valid = endDate.isNotEmpty() || js.has("mac") || js.has("id") || js.has("phone")
+
+                    ScanResult(mac, valid, endDate, if (valid) "active" else "inactive")
+                }
+            }
         } catch (e: Exception) {
-            ScanResult(mac, false, "", "error: ${e.message}")
+            ScanResult(mac, false, "", "timeout/error")
         }
     }
 
@@ -94,7 +97,7 @@ class StalkerScanner {
         endHex: Int,
         concurrency: Int,
         delayMs: Long,
-        onProgress: (tested: Int, total: Int, currentMac: String) -> Unit,
+        onProgress: (tested: Int, total: Int, percent: Int, currentMac: String) -> Unit,
         onValidFound: (ScanResult) -> Unit,
         isCancelled: () -> Boolean
     ) = coroutineScope {
@@ -110,8 +113,9 @@ class StalkerScanner {
                     val mac = hexToMac(prefix, n)
                     val result = checkOne(portal, mac)
                     val done = tested.incrementAndGet()
+                    val pct = ((done.toDouble() / total) * 100).toInt()
                     withContext(Dispatchers.Main) {
-                        onProgress(done, total, mac)
+                        onProgress(done, total, pct, mac)
                         if (result.valid) onValidFound(result)
                     }
                     if (delayMs > 0) delay(delayMs)
