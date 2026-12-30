@@ -72,9 +72,9 @@ class StalkerScanner {
                     val body2 = resp2.body?.string() ?: ""
                     val js = try {
                         val parsed = JSONObject(body2).opt("js")
-                        when (parsed) {
-                            is JSONObject -> parsed
-                            is org.json.JSONArray -> if (parsed.length() > 0) parsed.getJSONObject(0) else JSONObject()
+                        when {
+                            parsed is JSONObject -> parsed
+                            parsed is org.json.JSONArray && parsed.length() > 0 -> parsed.getJSONObject(0)
                             else -> JSONObject()
                         }
                     } catch (e: Exception) { JSONObject() }
@@ -99,6 +99,7 @@ class StalkerScanner {
         delayMs: Long,
         onProgress: (tested: Int, total: Int, percent: Int, currentMac: String) -> Unit,
         onValidFound: (ScanResult) -> Unit,
+        isPaused: () -> Boolean,
         isCancelled: () -> Boolean
     ) = coroutineScope {
         val total = endHex - startHex + 1
@@ -108,12 +109,19 @@ class StalkerScanner {
         val workers = List(concurrency) {
             async(Dispatchers.IO) {
                 while (!isCancelled()) {
+                    while (isPaused() && !isCancelled()) {
+                        delay(150)
+                    }
+                    if (isCancelled()) break
+
                     val n = counter.getAndIncrement()
                     if (n > endHex) break
+
                     val mac = hexToMac(prefix, n)
                     val result = checkOne(portal, mac)
                     val done = tested.incrementAndGet()
                     val pct = ((done.toDouble() / total) * 100).toInt()
+
                     withContext(Dispatchers.Main) {
                         onProgress(done, total, pct, mac)
                         if (result.valid) onValidFound(result)
