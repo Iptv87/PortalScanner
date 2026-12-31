@@ -1,12 +1,12 @@
 package com.example.portalscanner
 
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,7 +20,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import android.content.Intent
+import android.os.Build
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,54 +32,45 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
         }
+        ScanBus.loadCache(this)
         setContent {
             MaterialTheme {
-                ScannerScreen(onExport = { exportResults() })
+                ScannerScreen()
             }
         }
     }
+}
 
-    private fun serverName(portal: String): String {
-        return try {
-            val uri = Uri.parse(portal.trim())
-            val host = uri.host ?: portal.trim()
-            val port = uri.port
-            if (port != -1) "$host:$port" else host
-        } catch (e: Exception) {
-            portal.trim()
+private fun serverName(portal: String): String {
+    return try {
+        val uri = Uri.parse(portal.trim())
+        val host = uri.host ?: portal.trim()
+        val port = uri.port
+        if (port != -1) "$host:$port" else host
+    } catch (e: Exception) {
+        portal.trim()
+    }
+}
+
+private fun buildExportText(): String {
+    val portalRaw = ScanBus.currentPortal.trim()
+    val srv = serverName(portalRaw)
+    val sb = StringBuilder()
+    sb.appendLine("Server: $srv")
+    sb.appendLine("Portal URL: $portalRaw")
+    sb.appendLine("Start MAC: ${ScanBus.startMac}")
+    sb.appendLine("End MAC: ${ScanBus.endMac}")
+    sb.appendLine("Last Scanned MAC: ${ScanBus.lastScannedMac.ifEmpty { "n/a" }}")
+    sb.appendLine()
+    if (ScanBus.results.isEmpty()) {
+        sb.appendLine("No active MACs found")
+    } else {
+        ScanBus.results.forEach { r ->
+            val expiry = r.expires.ifEmpty { "n/a" }
+            sb.appendLine("${r.mac} | $expiry")
         }
     }
-
-    private fun exportResults() {
-        if (ScanBus.startMac.isEmpty() && ScanBus.results.isEmpty()) {
-            Toast.makeText(this, "Nothing to export yet", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val portalRaw = ScanBus.currentPortal.trim()
-        val srv = serverName(portalRaw)
-
-        val sb = StringBuilder()
-        sb.appendLine("Server: $srv")
-        sb.appendLine("Portal URL: $portalRaw")
-        sb.appendLine("Start MAC: ${ScanBus.startMac}")
-        sb.appendLine("End MAC: ${ScanBus.endMac}")
-        sb.appendLine("Last Scanned MAC: ${ScanBus.lastScannedMac.ifEmpty { "n/a" }}")
-        sb.appendLine()
-
-        if (ScanBus.results.isEmpty()) {
-            sb.appendLine("No active MACs found")
-        } else {
-            ScanBus.results.forEach { r ->
-                val expiry = r.expires.ifEmpty { "n/a" }
-                sb.appendLine("${r.mac} | $expiry")
-            }
-        }
-
-        val file = File(getExternalFilesDir(null), "PortalScanner_results.txt")
-        file.writeText(sb.toString())
-        Toast.makeText(this, "Saved: ${file.absolutePath}", Toast.LENGTH_LONG).show()
-    }
+    return sb.toString()
 }
 
 private fun macFromHex(prefix: String, n: Int): String {
@@ -84,7 +79,7 @@ private fun macFromHex(prefix: String, n: Int): String {
 }
 
 @Composable
-fun ScannerScreen(onExport: () -> Unit) {
+fun ScannerScreen() {
     var portal by remember { mutableStateOf("http://mgntv.top/c/") }
     var prefix by remember { mutableStateOf("00:1A:79") }
     var startHex by remember { mutableStateOf("000000") }
@@ -101,99 +96,145 @@ fun ScannerScreen(onExport: () -> Unit) {
     @Suppress("UNUSED_VARIABLE") val r = refresh
 
     val ctx = LocalContext.current
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(10.dp)
-            .verticalScroll(rememberScrollState())
-    ) {
-        Text("Stalker MAC Scanner", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-
-        OutlinedTextField(portal, { portal = it }, label = { Text("Portal URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(prefix, { prefix = it }, label = { Text("Prefix") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(startHex, { startHex = it }, label = { Text("Start") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(endHex, { endHex = it }, label = { Text("End") }, singleLine = true, modifier = Modifier.weight(1f))
+    val createDoc = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(buildExportText().toByteArray())
+                        }
+                    }
+                    Toast.makeText(ctx, "Exported to selected location", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    Toast.makeText(ctx, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Fast Scan", fontSize = 13.sp)
-            Spacer(Modifier.width(8.dp))
-            Switch(checked = fastScan, onCheckedChange = { fastScan = it })
-        }
+    }
 
-        if (!fastScan) {
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(10.dp)
+                .verticalScroll(scrollState)
+                .padding(bottom = 72.dp) // leave room for arrows
+        ) {
+            Text("Stalker MAC Scanner", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+
+            OutlinedTextField(portal, { portal = it }, label = { Text("Portal URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(prefix, { prefix = it }, label = { Text("Prefix") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(concurrency, { concurrency = it }, label = { Text("Conc") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(delayMs, { delayMs = it }, label = { Text("Delay") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(startHex, { startHex = it }, label = { Text("Start") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(endHex, { endHex = it }, label = { Text("End") }, singleLine = true, modifier = Modifier.weight(1f))
             }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = {
-                val start = startHex.toIntOrNull(16) ?: 0
-                val end = endHex.toIntOrNull(16) ?: 255
-                val conc = if (fastScan) 12 else (concurrency.toIntOrNull()?.coerceIn(1, 30) ?: 4)
-                val delay = if (fastScan) 50L else (delayMs.toLongOrNull() ?: 400L)
-                val startMac = macFromHex(prefix, start)
-                val endMac = macFromHex(prefix, end)
-
-                val i = Intent(ctx, ScanService::class.java).apply {
-                    putExtra("portal", portal)
-                    putExtra("prefix", prefix)
-                    putExtra("startHex", start)
-                    putExtra("endHex", end)
-                    putExtra("concurrency", conc)
-                    putExtra("delayMs", delay)
-                    putExtra("startMac", startMac)
-                    putExtra("endMac", endMac)
-                }
-                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
-            }, enabled = !ScanBus.scanning) { Text("Start") }
-
-            Button(onClick = {
-                ScanBus.paused = !ScanBus.paused
-                ScanBus.emit()
-            }, enabled = ScanBus.scanning) {
-                Text(if (ScanBus.paused) "Resume" else "Pause")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Fast Scan", fontSize = 13.sp)
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = fastScan, onCheckedChange = { fastScan = it })
             }
 
-            Button(
-                onClick = { ScanBus.cancelled.set(true) },
-                enabled = ScanBus.scanning,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))
-            ) { Text("Stop") }
-
-            OutlinedButton(onClick = onExport) { Text("Export") }
-        }
-
-        LinearProgressIndicator(progress = { ScanBus.percent / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-        Text("${ScanBus.progressText}", fontSize = 12.sp, color = Color.Gray)
-
-        if (ScanBus.startMac.isNotEmpty() || ScanBus.endMac.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text("Start MAC: ${ScanBus.startMac}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            Text("End MAC: ${ScanBus.endMac}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            Text("Last Scanned MAC: ${ScanBus.lastScannedMac.ifEmpty { "n/a" }}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        ScanBus.results.forEach { item ->
-            Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(item.mac, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (item.valid) "ACTIVE" else "INACTIVE",
-                            color = if (item.valid) Color(0xFF0A7A2F) else Color(0xFFB42318), fontSize = 11.sp)
-                    }
-                    Row {
-                        if (item.expires.isNotEmpty()) Text("Exp: ${item.expires}", fontSize = 11.sp)
-                        if (item.info.isNotEmpty()) { Spacer(Modifier.width(8.dp)); Text(item.info, fontSize = 11.sp, color = Color.Gray) }
-                    }
+            if (!fastScan) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(concurrency, { concurrency = it }, label = { Text("Conc") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(delayMs, { delayMs = it }, label = { Text("Delay") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
             }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(onClick = {
+                    val start = startHex.toIntOrNull(16) ?: 0
+                    val end = endHex.toIntOrNull(16) ?: 255
+                    val conc = if (fastScan) 12 else (concurrency.toIntOrNull()?.coerceIn(1, 30) ?: 4)
+                    val delay = if (fastScan) 50L else (delayMs.toLongOrNull() ?: 400L)
+                    val startMac = macFromHex(prefix, start)
+                    val endMac = macFromHex(prefix, end)
+
+                    val i = Intent(ctx, ScanService::class.java).apply {
+                        putExtra("portal", portal)
+                        putExtra("prefix", prefix)
+                        putExtra("startHex", start)
+                        putExtra("endHex", end)
+                        putExtra("concurrency", conc)
+                        putExtra("delayMs", delay)
+                        putExtra("startMac", startMac)
+                        putExtra("endMac", endMac)
+                    }
+                    if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+                }, enabled = !ScanBus.scanning) { Text("Start") }
+
+                Button(onClick = {
+                    ScanBus.paused = !ScanBus.paused
+                    ScanBus.emit()
+                }, enabled = ScanBus.scanning) {
+                    Text(if (ScanBus.paused) "Resume" else "Pause")
+                }
+
+                Button(
+                    onClick = { ScanBus.cancelled.set(true) },
+                    enabled = ScanBus.scanning,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB42318))
+                ) { Text("Stop") }
+
+                OutlinedButton(onClick = {
+                    if (ScanBus.startMac.isEmpty() && ScanBus.results.isEmpty()) {
+                        Toast.makeText(ctx, "Nothing to export yet", Toast.LENGTH_SHORT).show()
+                    } else {
+                        createDoc.launch("PortalScanner_results.txt")
+                    }
+                }) { Text("Export") }
+            }
+
+            LinearProgressIndicator(progress = { ScanBus.percent / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            Text("${ScanBus.progressText}", fontSize = 12.sp, color = Color.Gray)
+
+            if (ScanBus.startMac.isNotEmpty() || ScanBus.endMac.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text("Start MAC: ${ScanBus.startMac}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Text("End MAC: ${ScanBus.endMac}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Text("Last Scanned MAC: ${ScanBus.lastScannedMac.ifEmpty { "n/a" }}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            ScanBus.results.forEach { item ->
+                Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(item.mac, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (item.valid) "ACTIVE" else "INACTIVE",
+                                color = if (item.valid) Color(0xFF0A7A2F) else Color(0xFFB42318), fontSize = 11.sp)
+                        }
+                        Row {
+                            if (item.expires.isNotEmpty()) Text("Exp: ${item.expires}", fontSize = 11.sp)
+                            if (item.info.isNotEmpty()) { Spacer(Modifier.width(8.dp)); Text(item.info, fontSize = 11.sp, color = Color.Gray) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating Up / Down scroll arrows
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FloatingActionButton(onClick = {
+                scope.launch { scrollState.animateScrollTo(0) }
+            }) { Text("▲", fontSize = 18.sp) }
+
+            FloatingActionButton(onClick = {
+                scope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
+            }) { Text("▼", fontSize = 18.sp) }
         }
     }
 }
