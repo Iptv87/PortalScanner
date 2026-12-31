@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
@@ -14,6 +15,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 object ScanBus {
@@ -29,6 +33,8 @@ object ScanBus {
     var onUpdate: (() -> Unit)? = null
     val cancelled = AtomicBoolean(false)
 
+    private const val CACHE_FILE = "scan_cache.json"
+
     fun emit() { onUpdate?.invoke() }
 
     fun reset() {
@@ -43,6 +49,58 @@ object ScanBus {
         paused = false
         cancelled.set(false)
     }
+
+    fun saveCache(ctx: Context) {
+        try {
+            val arr = JSONArray()
+            results.forEach { r ->
+                arr.put(JSONObject().apply {
+                    put("mac", r.mac)
+                    put("valid", r.valid)
+                    put("expires", r.expires)
+                    put("info", r.info)
+                })
+            }
+            val root = JSONObject().apply {
+                put("portal", currentPortal)
+                put("startMac", startMac)
+                put("endMac", endMac)
+                put("lastScannedMac", lastScannedMac)
+                put("percent", percent)
+                put("results", arr)
+            }
+            File(ctx.filesDir, CACHE_FILE).writeText(root.toString())
+        } catch (_: Exception) {}
+    }
+
+    fun loadCache(ctx: Context) {
+        try {
+            val f = File(ctx.filesDir, CACHE_FILE)
+            if (!f.exists()) return
+            val root = JSONObject(f.readText())
+            currentPortal = root.optString("portal", "")
+            startMac = root.optString("startMac", "")
+            endMac = root.optString("endMac", "")
+            lastScannedMac = root.optString("lastScannedMac", "")
+            percent = root.optInt("percent", 0)
+            val arr = root.optJSONArray("results") ?: JSONArray()
+            results.clear()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                results.add(
+                    ScanResult(
+                        o.optString("mac"),
+                        o.optBoolean("valid"),
+                        o.optString("expires"),
+                        o.optString("info")
+                    )
+                )
+            }
+            if (results.isNotEmpty() || currentPortal.isNotEmpty()) {
+                progressText = "Loaded cached: ${results.size} results"
+            }
+        } catch (_: Exception) {}
+    }
 }
 
 class ScanService : Service() {
@@ -55,6 +113,10 @@ class ScanService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        if (ScanBus.results.isEmpty()) {
+            ScanBus.loadCache(this)
+            ScanBus.emit()
+        }
     }
 
     private fun createChannel() {
@@ -101,6 +163,7 @@ class ScanService : Service() {
         val scanner = StalkerScanner()
         job?.cancel()
         job = scope.launch {
+            var sinceSave = 0
             scanner.scanRange(
                 portal = portal,
                 prefix = prefix,
@@ -113,12 +176,18 @@ class ScanService : Service() {
                     ScanBus.lastScannedMac = mac
                     ScanBus.progressText = "Tested $tested/$total ($pct%) | $mac"
                     ScanBus.emit()
+                    sinceSave++
+                    if (sinceSave >= 25) {
+                        sinceSave = 0
+                        ScanBus.saveCache(this@ScanService)
+                    }
                     val nm = getSystemService(NotificationManager::class.java)
                     val state = if (ScanBus.paused) "Paused" else "Scanning"
                     nm.notify(FG_ID, fgNotification("$state $pct% — found ${ScanBus.results.size}"))
                 },
                 onValidFound = { r ->
                     ScanBus.results.add(r)
+                    ScanBus.saveCache(this@ScanService)
                     ScanBus.emit()
                     val nm = getSystemService(NotificationManager::class.java)
                     nm.notify(
@@ -138,6 +207,7 @@ class ScanService : Service() {
             ScanBus.paused = false
             ScanBus.progressText = "Done — Found ${ScanBus.results.size}"
             ScanBus.percent = 100
+            ScanBus.saveCache(this@ScanService)
             ScanBus.emit()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -146,6 +216,7 @@ class ScanService : Service() {
     }
 
     override fun onDestroy() {
+        ScanBus.saveCache(this)
         job?.cancel()
         scope.cancel()
         super.onDestroy()
