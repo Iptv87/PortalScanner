@@ -28,6 +28,7 @@ object ScanBus {
     var lastScannedMac: String = ""
     var progressText: String = "Idle"
     var percent: Int = 0
+    var foundCount: Int = 0
     var scanning: Boolean = false
     var paused: Boolean = false
     var onUpdate: (() -> Unit)? = null
@@ -45,9 +46,18 @@ object ScanBus {
         lastScannedMac = ""
         progressText = "Idle"
         percent = 0
+        foundCount = 0
         scanning = false
         paused = false
         cancelled.set(false)
+    }
+
+    fun clearAll(ctx: Context) {
+        reset()
+        try {
+            File(ctx.filesDir, CACHE_FILE).delete()
+        } catch (_: Exception) {}
+        emit()
     }
 
     fun saveCache(ctx: Context) {
@@ -67,6 +77,7 @@ object ScanBus {
                 put("endMac", endMac)
                 put("lastScannedMac", lastScannedMac)
                 put("percent", percent)
+                put("foundCount", foundCount)
                 put("results", arr)
             }
             File(ctx.filesDir, CACHE_FILE).writeText(root.toString())
@@ -83,6 +94,7 @@ object ScanBus {
             endMac = root.optString("endMac", "")
             lastScannedMac = root.optString("lastScannedMac", "")
             percent = root.optInt("percent", 0)
+            foundCount = root.optInt("foundCount", 0)
             val arr = root.optJSONArray("results") ?: JSONArray()
             results.clear()
             for (i in 0 until arr.length()) {
@@ -183,10 +195,11 @@ class ScanService : Service() {
                     }
                     val nm = getSystemService(NotificationManager::class.java)
                     val state = if (ScanBus.paused) "Paused" else "Scanning"
-                    nm.notify(FG_ID, fgNotification("$state $pct% — found ${ScanBus.results.size}"))
+                    nm.notify(FG_ID, fgNotification("$state $pct% — found ${ScanBus.foundCount}"))
                 },
                 onValidFound = { r ->
                     ScanBus.results.add(r)
+                    ScanBus.foundCount = ScanBus.results.size
                     ScanBus.saveCache(this@ScanService)
                     ScanBus.emit()
                     val nm = getSystemService(NotificationManager::class.java)
@@ -205,7 +218,8 @@ class ScanService : Service() {
             )
             ScanBus.scanning = false
             ScanBus.paused = false
-            ScanBus.progressText = "Done — Found ${ScanBus.results.size}"
+            ScanBus.foundCount = ScanBus.results.size
+            ScanBus.progressText = "Done — Found ${ScanBus.foundCount}"
             ScanBus.percent = 100
             ScanBus.saveCache(this@ScanService)
             ScanBus.emit()
