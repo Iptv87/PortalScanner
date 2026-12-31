@@ -1,6 +1,8 @@
 package com.example.portalscanner
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -23,8 +25,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import android.content.Intent
-import android.os.Build
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,13 +55,16 @@ private fun serverName(portal: String): String {
 private fun buildExportText(): String {
     val portalRaw = ScanBus.currentPortal.trim()
     val srv = serverName(portalRaw)
+
     val sb = StringBuilder()
     sb.appendLine("Server: $srv")
     sb.appendLine("Portal URL: $portalRaw")
     sb.appendLine("Start MAC: ${ScanBus.startMac}")
     sb.appendLine("End MAC: ${ScanBus.endMac}")
     sb.appendLine("Last Scanned MAC: ${ScanBus.lastScannedMac.ifEmpty { "n/a" }}")
+    sb.appendLine("Found: ${ScanBus.results.size}")
     sb.appendLine()
+
     if (ScanBus.results.isEmpty()) {
         sb.appendLine("No active MACs found")
     } else {
@@ -124,7 +127,7 @@ fun ScannerScreen() {
                 .fillMaxSize()
                 .padding(10.dp)
                 .verticalScroll(scrollState)
-                .padding(bottom = 72.dp) // leave room for arrows
+                .padding(bottom = 72.dp)
         ) {
             Text("Stalker MAC Scanner", fontSize = 18.sp, fontWeight = FontWeight.Bold)
 
@@ -191,8 +194,22 @@ fun ScannerScreen() {
                 }) { Text("Export") }
             }
 
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = {
+                    ScanBus.clearAll(ctx)
+                    Toast.makeText(ctx, "Cleared — new session ready", Toast.LENGTH_SHORT).show()
+                }, enabled = !ScanBus.scanning) { Text("Clear") }
+            }
+
             LinearProgressIndicator(progress = { ScanBus.percent / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
             Text("${ScanBus.progressText}", fontSize = 12.sp, color = Color.Gray)
+
+            Text(
+                "Found MACs: ${ScanBus.foundCount}",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF1F6FEB)
+            )
 
             if (ScanBus.startMac.isNotEmpty() || ScanBus.endMac.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
@@ -221,7 +238,6 @@ fun ScannerScreen() {
             }
         }
 
-        // Floating Up / Down scroll arrows
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
